@@ -1,522 +1,187 @@
-# Matrix Swarm
+# Cofiswarm Matrix (`@keepdevops/matrix`)
 
-[![npm version](https://img.shields.io/npm/v/@keepdevops/matrix?style=flat-square&logo=npm&color=00ccff)](https://www.npmjs.com/package/@keepdevops/matrix)
-[![npm downloads](https://img.shields.io/npm/dm/@keepdevops/matrix?style=flat-square&color=8a8a99&label=downloads)](https://www.npmjs.com/package/@keepdevops/matrix)
-[![GitHub stars](https://img.shields.io/github/stars/keepdevops/cofiswarm?style=flat-square&logo=github&color=00ff9d)](https://github.com/keepdevops/cofiswarm)
-[![License](https://img.shields.io/github/license/keepdevops/cofiswarm?style=flat-square&color=8a8a99&v=2)](LICENSE)
-[![Config generator](https://img.shields.io/github/actions/workflow/status/keepdevops/cofiswarm/config-generator.yml?branch=main&style=flat-square&label=config%20generator)](https://github.com/keepdevops/cofiswarm/actions/workflows/config-generator.yml)
+Local-first multi-agent LLM workbench: a React UI talks to a C++ proxy/coordinator that dispatches prompts across specialised coding agents on local inference servers (llama.cpp, MLX, vLLM), with optional Python orchestration modes and pgvector RAG.
 
-> **The local-first multi-agent coding swarm.** Privacy-first, no cloud, no API keys —
-> turns your Apple Silicon or NVIDIA box into a 16-agent dev team.
+## What it does
 
-A multi-agent local-LLM workbench. Dispatches prompts to 16 specialised agents
-(architect, programmer, security, reviewer, …) across four orchestration modes
-(flat, pipeline, cascade, router) against local inference servers (llama.cpp,
-MLX, vLLM). Supports multi-turn conversation threads, pgvector RAG context
-injection, five UI layouts, per-agent circuit breakers, and a live metrics
-dashboard — all in a React UI with no cloud dependency.
+This repository is the **Matrix** stack branded in the UI as **Cofiswarm**:
 
-## How it compares
+| Layer | Role | Default port |
+|---|---|---|
+| React UI (`src/`) | Configure agents, pick orchestration mode, broadcast prompts, view responses/metrics | `3000` |
+| C++ `proxy` | Front door for `/api/*`; configures/launches workers; forwards to the coordinator | `3002` |
+| C++ `coordinator` | Owns flat / pipeline / cascade / router modes and agent dispatch | `8000` |
+| Python orchestrate sidecar | Serves map_reduce / speculative / critic_debate / tree_of_thought | `3003` |
+| RAG ingest + pgvector | Optional codebase retrieval injected into prompts | `8001` / `5433` |
 
-### vs. AI coding IDEs
+The UI (`public/index.html` titles it “Cofiswarm — Local Multi-Agent LLM Workbench”) defaults to the **Brewlate** layout and can switch among classic, dashboard, terminal, minimal, and sidebar layouts (`src/layouts/registry.js`).
 
-| | Matrix Swarm | Cursor | Aider | Cline |
-|---|---|---|---|---|
-| Runs fully local | **Yes** | No | Optional | Optional |
-| Multi-agent orchestration | **Yes (16)** | No | No | No |
-| Mix backends per agent | **MLX + llama.cpp + vLLM** | No | No | No |
-| Coordinator modes | **Flat · Pipeline · Cascade · Router** | — | — | — |
-| Multi-turn conversation | **Yes (per-session threads)** | Yes | Yes | Yes |
-| RAG / codebase context | **Yes (pgvector, per-agent)** | Yes | Yes | Partial |
-| Open source | **Yes** | No | Yes | Yes |
+**Agents (source of truth: `config/agents/`):** architect, database, debugger, foreman, frontend, mlx-scout, optimizer, programmer, reviewer, scout, security, synthesis, tester — **13** specialised roles. Larger/smaller presets also ship as `swarm-config-16gb.json`, `swarm-config-32gb.json`, and `swarm-config-8agents-text-image.json`.
 
-### vs. MCP / agent frameworks
+**Orchestration modes (`src/utils/modeManifestData.js`):**
 
-| | Matrix Swarm | CrewAI | LangGraph | AutoGen | OpenDevin | MetaGPT |
-|---|---|---|---|---|---|---|
-| Core focus | **Local coding / DevOps swarm** | Role-based crews | Stateful graph workflows | Conversational multi-agent | Autonomous coding agent | Software-company sim |
-| Local-first / air-gapped | **Yes (default)** | Optional | Optional | Optional | Strong | Optional |
-| Backends | **MLX + llama.cpp + vLLM mixable per agent** | Any | LangChain ecosystem | Multiple + local | Ollama / local | Any |
-| Pre-built agents | **16+ specialised** | User-defined | Graph nodes | Dynamic | Single + tools | Fixed dev team |
-| Orchestration | **Flat · Pipeline · Cascade · Router** | Sequential / hierarchical | Graph (loops, branches) | Message-based | Tool-loop | Pipeline |
-| Multi-turn sessions | **Yes (ConversationThread)** | Yes | Yes | Yes | Yes | Limited |
-| RAG | **Yes (pgvector, per-agent targeting)** | Optional | Optional | Optional | Yes | Optional |
-| UI | **Real-time React + layouts + code editor** | CLI | Visualisation tools | AutoGen Studio | VS Code-like | CLI |
-| Hardware tuning | **Apple Silicon (MLX) + CUDA presets** | Neutral | Neutral | Neutral | Good | Neutral |
-| Time to first prompt | **`npm i -g`, then `matrix`** | Python crew kickoff | Graph definition | Convo setup | Docker + web UI | Python setup |
+- C++ coordinator: `flat`, `pipeline`, `cascade`, `router`
+- Python sidecar: `map_reduce`, `speculative`, `critic_debate`, `tree_of_thought`
 
-**Pick Matrix Swarm** when you want privacy, multi-backend mixing, multi-turn
-conversation threads, and instant specialised coding agents on local hardware —
-with no cloud dependency and no API keys. **Pick CrewAI / LangGraph / AutoGen**
-when you need a programmable framework for non-coding workflows or custom agent
-logic. **Pick OpenDevin** for deep terminal-driven autonomous coding — or combine
-it with Matrix Swarm for parallel planning + deep execution.
+Inference is selected per agent via `engine` (`llama`, `mlx`, …). The React app calls the proxy at `http://localhost:3002/api` by default (`REACT_APP_API_BASE`).
 
-```
-┌──────────┐    ┌──────────┐    ┌─────────────────────────┐
-│ React UI │───▶│  proxy   │───▶│  coordinator (C++)      │
-│  :3000   │    │  :3002   │    │  :8000                  │
-└──────────┘    └──────────┘    │  ├─ flat · pipeline ·   │
-                                │  │  cascade · router    │
-                                │  ├─ per-mode rosters    │
-                                │  ├─ presets · breaker   │
-                                │  ├─ SSE streaming       │
-                                │  ├─ conversation threads│
-                                │  └─▶ N agent backends   │
-                                │      (llama / mlx / vllm)│
-                                └──────────────┬──────────┘
-                                               │ MLX agents
-                                ┌──────────────▼──────────┐
-                                │  C++ coordinator :3002  │
-                                │  /api/mlx/* · native    │
-                                └─────────────────────────┘
-```
+## How it fits in Cofiswarm
 
-## Features
+**[Part of Cofiswarm](https://keepdevops.github.io/cofiswarm-desktop/).**
 
-- **16 specialised agent roles** — architect, foreman, programmer, specialist,
-  security, api, database, frontend, reviewer, tester, optimizer, debugger,
-  devops, scout, synthesis, documenter. Each has a tuned system prompt and a
-  colour in the UI.
-- **Four orchestration modes** (selectable from the UI MODE menu):
-  - `flat` — broadcast the prompt to every agent in parallel; no reducer.
-  - `pipeline` — sequential chain; each agent receives the previous agent's
-    output. Optional **synthesizer** agent runs last and consolidates all stage
-    outputs into one final answer.
-  - `cascade` — mixture-of-agents: parallel broadcast (like flat) followed by
-    a synthesizer that reduces every response into one consolidated answer.
-  - `router` — a classifier agent (foreman by default) picks up to
-    `max_select` agents from the per-mode roster, enriched with a live
-    `Current load: …` hint built from KV-cache pressure.
-- **Three inference engines**, mixable in one swarm:
-  - **LLAMA** — `llama-server` from llama.cpp; loads `.gguf` files; uses
-    `--parallel N` so same-model agents share one process. Supports KV-cache clear.
-  - **MLX** — `mlx_lm.server` (Apple Silicon / Metal); loads model directories;
-    typically faster per-token on M-series. Handled natively by the C++ coordinator
-    on `:3002` (`/api/mlx/*`); per-port serialisation and session management in C++.
-  - **vLLM** — 4 servers via Docker Model Runner on ports 8080–8083
-    (Qwen2.5-14B, Llama-3.2-3B, DeepSeek-Coder-V2, Phi-4-mini).
-- **Per-agent model override** — point any agent at any model file/dir from the
-  CONFIGURE panel.
-- **Multi-turn conversation threads** — sessions auto-continue after the first
-  BROADCAST. The `ConversationThread` panel shows the full turn history.
-  Session state is persisted in `sessions.json` and reset by CLEAR KV.
-- **UI layouts** — **Brewlate** is the default (`?layout=brewlate` or omit layout).
-  Alternates: classic (legacy Matrix grid), dashboard, terminal, minimal, sidebar.
-  `?layout=default` also resolves to Brewlate.
-- **Visual layout editor** — flow, freeform, and grid editing modes with
-  localStorage persistence for custom dashboard arrangements.
-- **CodeMirror response viewer** — auto-language-detect, edit, copy, save. Each
-  card has an expand (⤢) button for a full-screen editor.
-- **Auto code extraction** — the `programmer` agent's first code block is pulled
-  into a syntax-highlighted CODE OUTPUT pane below the grid (C++, Go, Python,
-  JS, Rust, SQL, …).
-- **Broadcast history** — last 10 prompts and full responses, click to reload.
-- **CLEAR KV** — drop llama-server KV cache, restart MLX servers, and reset
-  conversation session state between unrelated prompts.
-- **Monitor popout** — live runtime telemetry: KV-cache status + per-port KV
-  pressure gauge, a **Unified Memory** gauge (works on any coordinator build —
-  native/INPROC report `unified_memory`, plain builds fall back to the host
-  `/api/memory` snapshot), MLX per-port Q/W/D pressure, and opt-in RSS event
-  feeds (`coordinator.rss.enabled`; model load/evict + token-regulation events,
-  published by the in-process MLX build).
-- **SAVE CODE** — export every agent's code blocks to one timestamped file.
-- **Pre-built swarm configs** — `swarm-config.json` (generated; see below),
-  plus authored variants `swarm-config-16gb.json`, `swarm-config-32gb.json`,
-  `swarm-config-8agents-text-image.json`.
-- **Per-agent config source of truth** — edit `config/agents/<name>.json`
-  (one file per agent) and `config/coordinator.json`, then run
-  `python3 scripts/build_swarm_config.py` to regenerate `swarm-config.json`
-  and its `public/` copy. Both are gitignored build artifacts;
-  `scripts/stage-dist.sh` runs the generator automatically before publish.
-  Agent JSONs use `${MATRIX_MODEL_DIR}/...` for model paths; the
-  `SwarmFactory` loader and the build script expand these at load time
-  and fail loudly on any unresolved `${VAR}`.
-- **Per-mode agent rosters** — pick which agents participate in each mode from
-  the **PER-MODE ROSTER** panel. Order matters in pipeline. Empty roster ⇒
-  mode falls back to the full deployed swarm. Persists across coordinator
-  restarts and (with `MATRIX_SOURCE_CONFIG` set) across UI redeploys.
-- **Mode presets** — save the current mode + roster + synthesizer + max_select
-  under a name (`design-review`, `router-fast`, …). One click switches modes
-  and applies the bundle.
-- **Live system-prompt editing** — pencil button next to each agent in
-  CONFIGURE opens a textarea editor for that agent's `system_prompt`. Saves
-  to active + source config; clears the response cache. The most useful lever
-  on router quality is `foreman`'s system prompt.
-- **Streaming SSE dispatch** — `/api/architect/stream {prompt, session_id?}`
-  honours the active mode. The first event is always `session {session_id}`,
-  used by the UI to wire follow-up BROADCASTs to the correct conversation
-  thread. Pipeline emits `stage` events; router emits a `selected` event;
-  cascade and pipeline emit `synthesis_start` when the reducer kicks in.
-  A final `metrics` event carries per-agent timings.
-- **Per-agent circuit breaker** — three failures in 60s open the breaker for
-  30s; the agent is excluded from dispatch (and from streaming) until it
-  recovers. Surfaces in `meta.excluded_unhealthy` and a red banner in the UI.
-- **Retry + skip-with-warning** — one automatic retry (250ms backoff) on
-  transient HTTP failures. Pipeline records failed stages in `meta.errors[]`
-  and continues from the last good output instead of poisoning downstream.
-  Cascade filters failed agents out of the synthesizer's input.
-- **Per-run metrics dashboard** — every dispatch envelope carries
-  `meta.timings { agent: { calls, total_ms, completion_tokens } }` and
-  `meta.wall_ms`. The `MetricsStrip` component renders this as a per-agent
-  bar chart below FINAL ANSWER. Themeable via the existing light/dark toggle.
-- **RAG (opt-in)** — pgvector-backed retrieval injects relevant codebase
-  chunks into the prompt before dispatch. Per-agent targeting, a coordinator
-  hook for the C++ path, and a `brewctl rag` CLI for indexing and querying.
-- **Integration test suite** — `bash tests/run.sh` runs ~30 end-to-end tests
-  against a coordinator wired to mock agents (no real models needed). Covers
-  every mode, streaming, breaker, presets, retry/skip, prompt editing.
+Cofiswarm is a larger local multi-agent / desktop product family. This repo is the Matrix control-plane and UI module: npm package `@keepdevops/matrix` (v2.1.0), CLI entry `matrix`, and `brewctl` for bringing the stack up and down. Author: **Bret Kuhne, Coficube LLC**.
+
+The GitHub remote for this clone is `keepdevops/cofiswarmai`. `package.json` still lists `repository.url` as `keepdevops/cofiswarm` (used by the npm postinstall binary download).
 
 ## Requirements
 
-- **macOS** (Apple Silicon recommended; Intel Macs can run LLAMA-only swarms).
-- **Node ≥ 18 < 23, npm ≥ 9** — React UI and proxy.
-- **Python ≥ 3.10** — `brewctl`, orchestration layer, MLX coordinator, and RAG pipeline.
-- **C++17 toolchain (clang)** — `xcode-select --install` builds `coordinator` and `proxy`.
-- **For LLAMA**: `llama-server` from llama.cpp on `PATH`.
-- **For MLX**: `pip install mlx-lm` (Apple Silicon only). MLX routes are handled natively by the C++ coordinator — no separate Python process required.
-- **For vLLM**: Docker Desktop with Model Runner enabled (GPU-accelerated containers on ports 8080–8083).
-- **For RAG**: Docker Desktop for the pgvector container (`docker compose -f docker/pgvector/docker-compose.yml up -d`).
-- **GGUF / MLX model files on disk.** Agent profiles reference models via `${MATRIX_MODEL_DIR}/...` (defaults to `/Users/Shared/llama/models` via `scripts/matrix-env.sh`). Override with `export MATRIX_MODEL_DIR=/your/path`, or set per-agent in the UI.
+- **Node.js ≥ 18**, **npm ≥ 9** (verified here with Node 24 / npm 10)
+- **Python ≥ 3.10** for `brewctl`, RAG, and the Python mode sidecar (`environment.yml` targets conda env `mlx-env` with pydantic, structlog, asyncpg, aiohttp, and optional MLX packages)
+- **macOS Apple Silicon** to run the `coordinator` / `proxy` binaries committed in this tree (they are **Mach-O arm64**; they do not execute on Linux x86_64)
+- For real inference: `llama-server` (llama.cpp), and/or `mlx_lm` on Apple Silicon, and/or a vLLM / Docker Model Runner setup
+- For RAG: Docker (pgvector via `docker/pgvector/docker-compose.yml`)
+- Optional: conda/mamba to create `mlx-env` from `environment.yml`
 
-See **[docs/SETUP.md](docs/SETUP.md)** for a full prerequisites walkthrough and troubleshooting guide.
+## Install / build
 
-## Quick start
+Commands below were run in this environment. Results that failed are called out honestly under [Status / limitations](#status--limitations).
+
+### Node dependencies (UI)
 
 ```bash
-# 1. Build the C++ binaries (coordinator + proxy; modes → build/libmatrix_modes.a; matrix_config_service optional)
-bash scripts/build_cpp_binaries.sh
-
-# 2. (optional) load env defaults
-source scripts/matrix-env.sh
-
-# 3. Pre-flight check (ports, binaries, models)
-python3 scripts/brewctl check
-
-# 4. Launch — starts proxy (:3002) and React UI (:3000)
-python3 scripts/brewctl launch
-
-# 5. Open http://localhost:3000
-#    → CONFIGURE → choose engine + agents → LAUNCH SWARM
-#    → wait for ONLINE → type prompt → BROADCAST (Cmd+Enter)
-
-# 6. Stop everything
-python3 scripts/brewctl shutdown
+MATRIX_SKIP_POSTINSTALL=1 npm install
 ```
 
-The coordinator listens on `:8000` once **LAUNCH SWARM** has been clicked in
-the UI. The proxy on `:3002` fronts both the coordinator API and the
-inference servers. MLX agents are served natively by the C++ coordinator
-at `:3002/api/mlx` — no separate Python process required.
+`MATRIX_SKIP_POSTINSTALL=1` skips downloading platform binaries from the GitHub Release named in `package.json` (see limitations). `postinstall` still applies the `react-scripts` patch via `patch-package`.
 
-## Standalone swarm-config editor
+### Production UI bundle
 
-A self-contained guardrailed editor for `swarm-config.json` — useful when you
-want to validate or restructure a config file outside the main React UI, or
-before deploying to a new machine.
+```bash
+npm run build
+```
+
+Produces a CRA build under `build/` (verified: compiled successfully).
+
+### Regenerating `swarm-config.json`
+
+Per-agent JSON under `config/agents/` plus `config/coordinator.json` are assembled by:
+
+```bash
+MATRIX_MODEL_DIR=/path/to/models python3 scripts/build_swarm_config.py
+```
+
+Verified: writes `swarm-config.json` (13 agents) and copies to `public/swarm-config.json`. Agent model paths use `${MATRIX_MODEL_DIR}/...` and must expand cleanly.
+
+### Python control-plane deps
+
+`brewctl` imports `structlog`, `pydantic`, `asyncpg`, and related packages listed in `environment.yml`. On a plain system Python:
+
+```bash
+pip3 install structlog pydantic prometheus_client asyncpg aiohttp pyyaml numpy
+# or: conda env update -n mlx-env -f environment.yml && conda activate mlx-env
+```
+
+### Not working from this tree
+
+```bash
+npm run build:bin    # → scripts/build_cpp_binaries.sh missing
+npm run stage:dist   # → scripts/stage-dist.sh missing
+```
+
+There is **no C++ source** (`cpp_core/`) in this repository. Root `./coordinator` and `./proxy` are prebuilt macOS arm64 binaries only.
+
+## Usage
+
+### React UI only (verified)
+
+With dependencies installed:
+
+```bash
+npm start
+# → http://localhost:3000  (HTTP 200 verified)
+```
+
+The UI expects a live proxy on `:3002` for swarm APIs; without it, configure/broadcast stays offline but the shell still loads.
+
+### brewctl (verified where noted)
+
+```bash
+python3 scripts/brewctl --help
+python3 scripts/brewctl check          # lists running llama-server processes (0 here)
+python3 scripts/brewctl rag health     # needs pgvector on 127.0.0.1:5433
+```
+
+Intended full-stack flow on a machine that can execute the binaries:
+
+```bash
+python3 scripts/brewctl launch        # starts ./coordinator, ./proxy, orch sidecar, npm start
+# or
+python3 scripts/brewctl up            # also starts pgvector + RAG ingest (:8001)
+# UI → CONFIGURE → LAUNCH SWARM → BROADCAST
+python3 scripts/brewctl shutdown
+# python3 scripts/brewctl down [--full]
+```
+
+On this Linux x86_64 host, `brewctl launch` fails with `Exec format error` on `./coordinator` (Mach-O arm64). `brewctl shutdown` also assumes macOS `launchctl` in places.
+
+Thin wrappers under `scripts/cofiswarm-*.sh` activate conda and call `brewctl up` / `down`.
+
+### npm `matrix` CLI
+
+```bash
+node bin/matrix.mjs --help
+```
+
+Requires `dist/bin/proxy` and `dist/bin/coordinator` (normally filled by postinstall from a GitHub Release). Without them the CLI exits before printing help. When binaries are present it starts coordinator (`MATRIX_COORDINATOR_PORT`, default 8000), proxy (`MATRIX_PROXY_PORT`, default 3002), and a static UI server (`MATRIX_UI_PORT`, default 3000), staging config under `~/.matrix/run/`.
+
+### Standalone swarm-config editor
 
 ```bash
 bash scripts/open-swarmconfig-editor.sh
-# or open directly
-open tools/swarmconfig-editor.html
+# opens tools/swarmconfig-editor.html in the system browser
 ```
 
-**Validation enforced before export:**
-- Strict JSON + schema checks (`root.agents[]`, required agent fields, numeric ranges)
-- Unique/safe agent names; duplicate backend+port collision detection
-- Model/path guardrails (blocks `..`, shell metacharacters, and other unsafe sequences)
-
-Export is disabled until all blocking errors are resolved. The downloaded file is
-normalised and saved as `swarm-config.validated.json`.
-
-**Editing features:**
-- Format / minify, copy all / copy validated, drag-and-drop JSON load
-- Find/replace, go-to-line, word wrap, font size, light/dark theme
-- Session restore via `localStorage` (survives page reload)
-- Undo/redo for programmatic edits (toolbar + **⌘/Ctrl+Z** / **⌘/Ctrl+Shift+Z**)
-- Merge JSON — agents merge by name; `coordinator`/`ui` blocks deep-merge
-- Rename agent — updates name across roster, router, and pipeline lists
-- Browser-side presets for frequently used config snippets
-- Path check — basename match via File System Access API after picking a models folder
-- Agent sidebar with jump links to each agent block
-- Collapsible schema cheat sheet
-
-**Keyboard shortcuts:**
-
-| Shortcut | Action |
-|---|---|
-| **⌘/Ctrl+Enter** | Validate |
-| **⌘/Ctrl+S** | Download when valid; re-validate otherwise |
-| **⌘/Ctrl+G** | Go to line |
-| **⌘/Ctrl+F** | Find |
-| **⌘/Ctrl+Z** / **⌘/Ctrl+Shift+Z** | Undo / redo (when stack has entries) |
-
-## NPM scripts
-
-| Script | What it does |
-|---|---|
-| `npm start` | React dev server on `:3000` |
-| `npm run build` | Production React build |
-| `npm run build:bin` | Build C++ coordinator + proxy (`scripts/build_cpp_binaries.sh`) |
-| `npm run stage:dist` | Bundle for npm publish (`scripts/stage-dist.sh`) |
-| `npm test` | Run the component test suite once (no watch) |
-
-Lifecycle (check / launch / shutdown) is handled by `python3 scripts/brewctl` — see [brewctl quickstart](#brewctl-quickstart).
-
-## UI cheat sheet
-
-- **MODE: FLAT/PIPELINE/CASCADE/ROUTER** — orchestration strategy (see Features).
-- **CONFIGURE** — choose engine, agents, per-agent models, edit any agent's
-  system prompt (✏️), then LAUNCH SWARM.
-- **PER-MODE ROSTER** (inside CONFIGURE) — pick which agents participate in
-  each mode. Synthesizer dropdown for pipeline + cascade. `max_select` slider
-  for router. Save active state as a named **PRESET**, apply later in one click.
-- **CLEAR KV** — wipe KV cache on llama agents and restart MLX servers; also
-  resets conversation session state.
-- **HISTORY (N)** — recall any of the last 10 broadcasts and their responses.
-- **Temperature** — default `0.20`. Stay in `0.10–0.25` for code; `0.40–0.70`
-  only for open-ended brainstorming.
-- **BROADCAST / Cmd+Enter** — send the prompt under the active mode.
-  `Shift+Enter` inserts a newline.
-- **ConversationThread** — collapsible panel showing the multi-turn session
-  history. Sessions auto-continue after the first BROADCAST.
-- **Layout switcher** — Brewlate (default), classic, dashboard, terminal, minimal,
-  sidebar — or append `?layout=<name>` to the URL.
-- **RUN METRICS** — per-agent ms + token bars below FINAL ANSWER after every
-  dispatch.
-- **🔴 circuit breaker open** banner appears in PER-MODE ROSTER when any
-  agent has tripped; cooldown counts down in seconds.
-- **⤢ on a card** — open that agent's full response in a CodeMirror editor.
-- **SAVE CODE** — dump all extracted code to a timestamped file.
-- **?** — in-app help modal; links to full docs.
-
-## Tips
-
-- **5–7 agents is the sweet spot for coding swarms.** 12–16 agents risks VRAM /
-  KV-token exhaustion — reserve large swarms for high-level exploration.
-- **CLEAR KV before every new major prompt.** The first prompt fills KV with
-  context; a second unrelated prompt without clearing can leave agents reading
-  contradictory instructions. CLEAR KV also resets MLX conversation state.
-- **Temperature 0.10–0.25 for code.** Higher values cause agents to contradict
-  each other or hallucinate new classes across a large parallel swarm.
-- **Use `pipeline` for multi-step generation** (architect → programmer →
-  reviewer) and `router` when only a subset of agents is relevant per prompt.
-- **Use `cascade` for best-of-N.** Run agents in parallel then let the
-  synthesizer pick the strongest parts of each response.
-- **Save presets for recurring workflows.** Once you find a good mode + roster
-  combination, save it as a preset to apply in one click next session.
-- **Tune `foreman` for router quality.** The foreman system prompt is the main
-  lever on classification quality — edit it live with ✏️ in CONFIGURE.
-- **Mix LLAMA and MLX on Apple Silicon.** Add an MLX agent to a LLAMA swarm to
-  compare Metal-optimised inference against llama.cpp on the same broadcast.
-
-## Repository layout
-
-```
-src/                React UI (App, components, hooks, api)
-  ├─ components/    Agent cards, modals, metrics, roster, RAG admin, …
-  ├─ layouts/       Layout variants: brewlate (default)/classic/dashboard/terminal/minimal/sidebar
-  └─ editor/        Visual layout editor (flow/freeform/grid) with persistence
-cpp_core/src/       C++ coordinator + proxy + modes (flat/pipeline/cascade/router)
-backends/           Python InferenceBackend ABC + per-engine adapters
-                    (llama_cpp, mlx, vllm)
-orchestration/      Python control plane
-  ├─ manager.py     SwarmFactory: loads config/agents/*.json (Pydantic)
-  ├─ mlx_coordinator/  Python MLX coordinator (DEPRECATED — use C++ native /api/mlx/* on :3002)
-  │                    inference, session management, service helpers
-  ├─ modes/         Plugin modes: flat/pipeline/cascade/router +
-  │                 speculative/map_reduce/critic_debate/tree_of_thought
-  ├─ telemetry/     structlog JSON logging + Prometheus /metrics
-  └─ rag/           pgvector chunker / embedder / store / retrieve
-config/
-  ├─ system_cluster.yaml   Global infra (ports, modes, presets)
-  └─ agents/*.json         One file per agent (split from swarm-config.json)
-docker/pgvector/    docker-compose for Postgres+pgvector (RAG)
-scripts/
-  ├─ brewctl              Unified Python CLI (check/launch/shutdown/rag)
-  ├─ build_cpp_binaries.sh  C++ build (targets cpp_core/src)
-  ├─ build_swarm_config.py  Merge config/agents/*.json → swarm-config.json
-  ├─ migrate_swarm_config.py  Split legacy swarm-config.json → config/agents/
-  └─ rag-docker-compose.sh  pgvector stack wrapper (up/down/psql/nuke/…)
-docs/               Documentation
-  ├─ SETUP.md       Prerequisites, build, first-run walkthrough
-  ├─ HELP.md        Quick-reference: controls, modes, agents, issues
-  ├─ USER_MANUAL.md End-to-end usage guide
-  └─ CAPABILITIES.md  Full API, SSE events, env vars, internals reference
-public/             CRA static assets, models.json fallback
-tools/              Standalone swarm-config guardrailed editor (HTML)
-swarm-config*.json  Pre-tuned agent/model layouts read by the C++ coordinator
-production/         Optional nginx UI (not required for dev)
-```
-
-### brewctl quickstart
+### Tests
 
 ```bash
-# Pre-flight: verify ports, binaries, and models
-python3 scripts/brewctl check
-
-# Start proxy (:3002) and React UI (:3000)
-python3 scripts/brewctl launch
-
-# Stop everything
-python3 scripts/brewctl shutdown
+CI=true npm test -- --watchAll=false
 ```
 
-**RAG (requires Docker + pgvector):**
+Verified recently: **1139 passed**, **3 failed** (Brewlate launch-button copy assertions and related UI tests). Treat the suite as mostly green, not fully clean.
 
-```bash
-# Start the pgvector container (or use the convenience wrapper)
-bash scripts/rag-docker-compose.sh up
+## Configuration
 
-# Index a directory (auto-runs on `brewctl launch` when container is running)
-python3 scripts/brewctl rag index ./cpp_core --embedder hash
-
-# Index multiple directories
-python3 scripts/brewctl rag index ./cpp_core ./orchestration --embedder hash
-
-# Query the index
-python3 scripts/brewctl rag query "kv router" --embedder hash
-python3 scripts/brewctl rag query "session management" --top-k 5 --embedder hash
-
-# Re-index after code changes
-python3 scripts/brewctl rag index . --embedder hash --force
-```
-
-`scripts/rag-docker-compose.sh` wraps the pgvector stack with subcommands:
-`up`, `down`, `restart`, `logs`, `status`, `wait` (blocks until `pg_isready`),
-`psql` (shell into `matrix_rag`), and `nuke` (down + volume wipe).
-Auto-detects `docker compose` vs legacy `docker-compose`.
-
-Conda env: `conda env update -n mlx-env -f environment.yml`.
-Tests: `pytest tests/modes tests/telemetry tests/rag`.
-
-### Coordinator RAG hook (opt-in)
-
-When `swarm-config.json` carries a top-level `"rag"` block with `"enabled": true`,
-the C++ coordinator injects retrieved context into every dispatch:
-
-1. Embeds the prompt using the hash embedder (`cpp_core/src/rag_embed.cpp`,
-   byte-matched against `orchestration/rag/embed.py:HashEmbedder`).
-2. Runs a cosine-distance ANN query against the `chunks` table in pgvector.
-3. Prepends a `<context source="rag">…</context>` block to the prompt before
-   mode dispatch.
-
-Hit metadata appears under `meta.rag` in the response envelope. Override the
-DSN with `RAG_DSN=postgresql://...`. Only the `hash` embedder is wired into
-the C++ coordinator; the MLX/bge semantic path remains Python-only (CLI).
-
-**Per-agent targeting:** set `"use_rag": true` on individual agents in
-`swarm-config.json` to inject RAG context only for those roles.
-
-**Request-level override:**
-
-```json
-POST /api/architect { "prompt": "...", "use_rag": true, "rag_top_k": 5 }
-```
-
-**Config shape:**
-
-```json
-"rag": { "enabled": true, "top_k": 3, "min_score": 1.0, "embedder": "hash" }
-```
-
-`min_score` is a **cosine distance ceiling** — a hit is kept when
-`distance <= min_score` (0 = identical, 1 = orthogonal, 2 = opposite).
-
-| Embedder | Recommended `min_score` | Notes |
-|---|---|---|
-| `hash` (default) | `1.0` (no filter) | Distances cluster near 1.0 — anything stricter drops every hit. |
-| MLX / `bge` / semantic | `~0.6` | True neighbors land at 0.1–0.5; noise at 0.8+. Tighten per-prompt via the UI slider. |
-
-## Coordinator HTTP API (cheat sheet)
-
-C++ coordinator on `:8000`. See [docs/CAPABILITIES.md](docs/CAPABILITIES.md) for the full reference.
-
-| Method · Path | Purpose |
+| Item | Where |
 |---|---|
-| `GET  /api/health` | Liveness check. |
-| `GET  /api/agents` | Active agent list. |
-| `GET  /api/modes` · `GET /api/modes/active` | List modes / read active. |
-| `POST /api/modes/active {mode}` | Switch active mode. |
-| `GET  /api/modes/<name>/agents` | Per-mode roster + synthesizer + max_select. |
-| `PUT  /api/modes/<name>/agents {agents, synthesizer?, max_select?}` | Edit roster. |
-| `GET  /api/presets` · `PUT /api/presets/<name>` · `DELETE /api/presets/<name>` · `POST /api/presets/<name>/apply` | Preset CRUD + apply. |
-| `PUT  /api/agents/<name>/prompt {system_prompt}` | Live system-prompt edit; clears response cache; persists to active + source config. |
-| `GET  /api/health/agents` | Per-agent circuit-breaker snapshot. |
-| `GET  /api/pressure` | Per-port KV / queue pressure. |
-| `POST /api/architect {prompt, temperature?, use_rag?, rag_top_k?, session_id?}` | Dispatch under active mode → `{mode, agents, final, meta}`. |
-| `POST /api/architect/stream {prompt, session_id?}` | SSE dispatch. Events: `session`, `token`, `agent_done`, `stage` (pipeline), `selected` (router), `synthesis_start` (cascade/pipeline), `metrics`, `done`. |
-| `POST /api/clear-cache` | Clear all KV slots and reset MLX session state. |
-| `POST /api/cache/clear` · `POST /api/cache/config` · `GET /api/cache` | Response cache management. |
+| Per-agent prompts / models / engines | `config/agents/<name>.json` |
+| Coordinator defaults / RAG / UI port | `config/coordinator.json` |
+| Assembled runtime config | `swarm-config.json` (also preset variants at repo root / `public/`) |
+| Env model root | `MATRIX_MODEL_DIR` (Darwin default hint `/Users/Shared/llama/models`) |
+| Proxy / coordinator / UI ports | `MATRIX_PROXY_PORT`, `MATRIX_COORDINATOR_PORT`, `MATRIX_UI_PORT` (and CLI `--port` / `--coordinator-port` / `--ui-port`) |
+| Active config for `matrix` CLI | `--config`, `--profile` (`default` \| `16gb` \| `32gb` \| `8agents`), `./matrix.config.json`, `~/.matrix/config.json`, or bundled `dist/config/default.json` |
+| API base (UI) | `REACT_APP_API_BASE` (default `http://localhost:3002/api`) |
+| RAG DSN | `RAG_DSN` (default `postgresql://matrix:matrix@127.0.0.1:5433/matrix_rag`) |
+| Skip binary download | `MATRIX_SKIP_POSTINSTALL=1` |
 
-### Persistence model
+pgvector compose file: `docker/pgvector/docker-compose.yml` (user/db `matrix` / `matrix_rag`, host port **5433**).
 
-| What | Where | Lifetime |
-|---|---|---|
-| Per-mode rosters, presets | Active config (`--config <path>`, default `~/.matrix/run/matrix-active-config.json`) | Survives coordinator restart. |
-| Per-mode rosters, presets (durable) | Source config (`MATRIX_SOURCE_CONFIG=<path>`, e.g. `swarm-config.json`) | Survives UI redeploy — `proxy_configure` reads `coordinator.modes` + `coordinator.presets` from source on each deploy. |
-| Agent system prompts | Both active + source config on every `PUT /api/agents/<name>/prompt` | Immediate + durable when `MATRIX_SOURCE_CONFIG` is set. |
-| Conversation sessions | `sessions.json` in the project root | Persists across restarts; cleared per-session by CLEAR KV. |
-| Response cache | In-memory; managed via `/api/cache/*` | Cleared on coordinator restart or explicit `POST /api/cache/clear`. |
-| RAG index | pgvector `chunks` table (Docker container) | Persists across restarts; re-index with `brewctl rag index`. |
+## Status / limitations
 
-Set `MATRIX_SOURCE_CONFIG` to make mode/preset/prompt edits survive a UI redeploy:
+Be aware of what this tree actually contains today:
 
-```bash
-export MATRIX_SOURCE_CONFIG=/path/to/swarm-config.json
-python3 scripts/brewctl launch
-```
-
-## Tests
-
-```bash
-# C++ coordinator integration suite (mock agents, no real models, ~30 s)
-bash tests/run.sh                 # full suite
-bash tests/run.sh -k breaker      # filter by name
-bash tests/run.sh -x              # stop on first failure
-
-# Python unit + integration tests
-pytest tests/modes tests/telemetry tests/rag
-
-# MLX coordinator tests
-pytest tests/mlx_coordinator
-
-# Chaos suite (llama-server + MLX coordinator fault injection)
-pytest tests/test_chaos.py
-```
-
-The C++ integration harness (`tests/conftest.py`) spins up mock agents on
-isolated ports and runs the real coordinator binary — no real models needed.
-
-| File | Coverage |
-|---|---|
-| `test_modes.py` | Dispatch shape for all four modes, roster overrides, synthesis. |
-| `test_streaming.py` | SSE event taxonomy per mode, breaker × stream interaction. |
-| `test_breaker.py` | 3-failure trip, cooldown, exclusion in `meta.excluded_unhealthy`. |
-| `test_presets.py` | CRUD + apply + unknown-agent dropping. |
-| `test_resilience.py` | Retry-on-transient, pipeline skip-with-warning, cascade filtering. |
-| `test_metrics.py` | `meta.timings` population, reset between dispatches, streaming `metrics` event. |
-| `test_prompts.py` | Live prompt edit takes effect on next dispatch. |
-| `test_kv_pressure.py` | KV / queue pressure endpoint and router load hint. |
-| `test_chaos.py` | Fault injection for llama-server + MLX coordinator (timeouts, crashes, port conflicts). |
-| `test_build_swarm_config.py` | Config generation from `config/agents/*.json`. |
-| `tests/mlx_coordinator/` | MLX coordinator serialisation, session management, service helpers. |
-| `tests/modes/` | Python orchestration mode plugins (flat/pipeline/cascade/router + speculative/map_reduce/…). |
-| `tests/rag/` | pgvector chunker, embedder, store, retrieve, hash embedder byte-match. |
-| `tests/telemetry/` | structlog JSON output, Prometheus `/metrics` endpoint. |
-
-## Documentation
-
-- **[docs/SETUP.md](docs/SETUP.md)** — prerequisites, build steps, model paths, first-run walkthrough, and troubleshooting.
-- **[docs/HELP.md](docs/HELP.md)** — quick-reference: UI controls, modes, agent roles, common issues.
-- **[docs/USER_MANUAL.md](docs/USER_MANUAL.md)** — end-to-end usage guide: configuring swarms, orchestration modes, conversation threads, presets, RAG, layouts, metrics, resilience, and best practices.
-- **[docs/CAPABILITIES.md](docs/CAPABILITIES.md)** — full API reference: every endpoint, SSE event taxonomy, env vars, circuit breaker constants, MLX coordinator, session management, layouts, and RAG internals.
-- **In-app help (?)** — quick-start, UI controls, agent roles, and tips without leaving the browser.
+1. **No C++ sources** — `coordinator` / `proxy` are opaque macOS arm64 Mach-O binaries. `scripts/build_cpp_binaries.sh`, `scripts/stage-dist.sh`, `scripts/matrix-env.sh`, and several paths referenced by `production/` / older docs are **missing**.
+2. **Linux cannot run the committed binaries** — `Exec format error` on x86_64 Linux. npm postinstall is supposed to fetch `matrix-<platform>-<arch>.tar.gz` from `keepdevops/cofiswarm` releases; that repository URL may not match this clone (`cofiswarmai`), so packaged installs can break.
+3. **`backends/` is an ABC only** — `backends/base.py` defines `InferenceBackend`; there are no concrete llama/mlx/vLLM Python adapters in-tree. Runtime inference is driven by the C++ proxy/coordinator (and Python modes reuse OpenAI-compatible HTTP via the MLX coordinator helpers).
+4. **Default agent count is 13**, not “16+” (marketing copy in `public/index.html` / older docs). The 32 GB preset has a larger roster including roles not present under `config/agents/`.
+5. **Eight modes in the UI**, four in the C++ binary; Python modes need the orchestrate sidecar on `:3003`.
+6. **Committed `swarm-config.json` uses absolute `/Users/Shared/llama/...` model paths** in places; regenerated configs from `config/agents/` prefer `${MATRIX_MODEL_DIR}`.
+7. **`brewctl` / RAG need Python deps and Docker**; `rag health` fails until pgvector is up. `brewctl shutdown` uses `launchctl` (macOS).
+8. **`matrix --help` does not print** until `dist/bin/{proxy,coordinator}` exist (binary check runs before flag parsing).
+9. **Jest**: a few Brewlate tests currently fail; the majority pass.
+10. **Production install** (`production/install.sh`) depends on missing `scripts/build_coordinator.sh`.
 
 ## License
 
-See repository.
-# cofiswarmdev
-# cofiswarmdev
-# cofiswarmdev
-# cofiswarmdev
+**AGPL-3.0-only** — see [`LICENSE`](LICENSE) and [`COPYRIGHT`](COPYRIGHT).
+
+Copyright (c) 2026 Bret Kuhne / Coficube. For commercial licensing options that do not require AGPL obligations, contact Coficube.
